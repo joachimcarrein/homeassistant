@@ -2,7 +2,8 @@ blueprint:
   name: Cast to Google Hub
   description:
     Cast a lovelace view to a Google Hub. If the hub is used for streaming
-    and stops, recasts the dashboard
+    and stops, recasts the dashboard. The hub stays muted until the dashboard
+    is really running, so the cast chime is not heard.
   domain: automation
   input:
     player:
@@ -21,7 +22,23 @@ blueprint:
       name: Lovelace dashboard
       description: Path to lovelace. Defaults to 'lovelace' if empty.
       default: lovelace
+    max_wait:
+      name: Max wait for the dashboard (seconds)
+      description:
+        How long to keep the hub muted while waiting for the dashboard to
+        start playing. It is unmuted after this time even if the cast failed.
+      default: 60
+      selector:
+        number:
+          min: 10
+          max: 180
+          unit_of_measurement: s
   source_url: https://raw.githubusercontent.com/joachimcarrein/homeassistant/main/dashboard-cast.yaml
+mode: single
+max_exceeded: silent
+variables:
+  player: !input player
+  max_wait: !input max_wait
 triggers:
   - trigger: homeassistant
     event: start
@@ -47,22 +64,42 @@ actions:
                 for: 00:00:20
         sequence:
           - action: media_player.volume_mute
+            continue_on_error: true
             data:
               is_volume_muted: true
               entity_id: !input player
           - action: media_player.turn_off
+            continue_on_error: true
             data:
               entity_id: !input player
           - delay:
               seconds: 2
+          # Mute again: quitting the app (or a hub that just reconnected)
+          # can drop the earlier mute.
+          - action: media_player.volume_mute
+            continue_on_error: true
+            data:
+              is_volume_muted: true
+              entity_id: !input player
+          - delay:
+              seconds: 1
           - action: cast.show_lovelace_view
+            continue_on_error: true
             data:
               entity_id: !input player
               dashboard_path: !input dashboard
               view_path: !input view
+          # The receiver needs 10-20 s to load; a fixed 10 s delay unmuted
+          # before the cast had started, so the chime was heard.
+          - wait_template: >-
+              {{ is_state(player, 'playing')
+                 and state_attr(player, 'app_name') == 'Home Assistant Lovelace' }}
+            timeout: "{{ max_wait | int(60) }}"
+            continue_on_timeout: true
           - delay:
-              seconds: 10
+              seconds: 3
           - action: media_player.volume_mute
+            continue_on_error: true
             data:
               is_volume_muted: false
               entity_id: !input player
